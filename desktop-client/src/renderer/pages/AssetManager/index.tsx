@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Layout, Tabs, Button, Space, message, Modal, Form, Input, Select, Empty, Row, Col } from 'antd'
 import { SettingOutlined, UploadOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import DragUpload from '../../components/DragUpload'
@@ -7,7 +7,9 @@ import TaskList from '../../components/TaskList'
 import Waveform from '../../components/Waveform'
 import type { VideoMetadata, TranscodeTask } from '../../../shared/types'
 import { generateId, formatFileSize } from '../../utils/format'
-import { setBackendUrl } from '../../services/api'
+import { setBackendUrl as setApiBackendUrl, taskApi, convertTaskVOToTranscodeTask } from '../../services/api'
+import { taskProgressWs } from '../../services/taskProgressWs'
+import useTaskStore from '../../hooks/useTaskStore'
 import './index.css'
 
 const { Header, Content } = Layout
@@ -15,7 +17,6 @@ const { Option } = Select
 
 const AssetManager: React.FC = () => {
   const [assets, setAssets] = useState<VideoMetadata[]>([])
-  const [tasks, setTasks] = useState<TranscodeTask[]>([])
   const [loading, setLoading] = useState(false)
   const [configModalVisible, setConfigModalVisible] = useState(false)
   const [transcodeModalVisible, setTranscodeModalVisible] = useState(false)
@@ -24,9 +25,27 @@ const AssetManager: React.FC = () => {
   const [form] = Form.useForm()
   const [transcodeForm] = Form.useForm()
 
+  const {
+    tasks,
+    stats,
+    addTask,
+    updateTask,
+    setTasks: setTaskStore,
+  } = useTaskStore([])
+
+  const progressTimersRef = useRef<Map<string, number>>(new Map())
+
   useEffect(() => {
     loadConfig()
     loadMockData()
+    initWebSocket()
+
+    return () => {
+      progressTimersRef.current.forEach((timerId) => {
+        clearInterval(timerId)
+      })
+      progressTimersRef.current.clear()
+    }
   }, [])
 
   const loadConfig = async () => {
@@ -35,11 +54,21 @@ const AssetManager: React.FC = () => {
         const result = await window.electronAPI.getAppConfig()
         if (result.success && result.data) {
           setBackendUrlState(result.data.backendUrl)
-          setBackendUrl(result.data.backendUrl)
+          setApiBackendUrl(result.data.backendUrl)
         }
       }
     } catch (error) {
       console.error('加载配置失败:', error)
+    }
+  }
+
+  const initWebSocket = async () => {
+    try {
+      taskProgressWs.setBackendUrl(backendUrl)
+      await taskProgressWs.connect()
+      console.log('[WS] 实时进度推送已连接')
+    } catch (e) {
+      console.warn('[WS] WebSocket 连接失败，将使用轮询模式')
     }
   }
 
@@ -130,7 +159,7 @@ const AssetManager: React.FC = () => {
     ]
 
     setAssets(mockAssets)
-    setTasks(mockTasks)
+    setTaskStore(mockTasks)
   }
 
   const handleFilesSelected = useCallback(async (files: File[]) => {
@@ -211,41 +240,54 @@ const AssetManager: React.FC = () => {
           createdAt: Date.now()
         }
 
-        setTasks(prev => [newTask, ...prev])
+        addTask(newTask)
         message.success('转码任务已创建')
         setTranscodeModalVisible(false)
 
-        setTimeout(() => {
-          setTasks(prev => prev.map(t =>
-            t.id === newTask.id ? { ...t, status: 'processing', startedAt: Date.now() } : t
-          ))
-          simulateProgress(newTask.id)
-        }, 2000)
+        try {
+          await taskApi.createTask({
+            fileName: selectedAsset.fileName,
+            fileSize: selectedAsset.fileSize,
+            sourcePath: selectedAsset.filePath,
+            targetFormat: values.format,
+            resolution: values.resolution,
+          })
+        } catch {
+          setTimeout(() => {
+            updateTask(newTask.id, { status: 'processing', startedAt: Date.now() })
+            startSimulatedProgress(newTask.id)
+          }, 2000)
+        }
       }
     } catch (error) {
       console.error('创建转码任务失败:', error)
     }
   }
 
-  const simulateProgress = (taskId: string) => {
+  const startSimulatedProgress = useCallback((taskId: string) => {
+    if (progressTimersRef.current.has(taskId)) {
+      return
+    }
+
     let progress = 0
-    const interval = setInterval(() => {
-      progress += Math.random() * 8
+    const timerId = window.setInterval(() => {
+      progress += Math.random() * 6
       if (progress >= 100) {
         progress = 100
-        clearInterval(interval)
-        setTasks(prev => prev.map(t =>
-          t.id === taskId
-            ? { ...t, status: 'completed', progress: 100, completedAt: Date.now() }
-            : t
-        ))
+        clearInterval(timerId)
+        progressTimersRef.current.delete(taskId)
+        updateTask(taskId, {
+          status: 'completed',
+          progress: 100,
+          completedAt: Date.now()
+        })
       } else {
-        setTasks(prev => prev.map(t =>
-          t.id === taskId ? { ...t, progress } : t
-        ))
+        updateTask(taskId, { progress })
       }
-    }, 800)
-  }
+    }, 1500)
+
+    progressTimersRef.current.set(taskId, timerId)
+  }, [updateTask])
 
   const handleCancelTask = useCallback((taskId: string) => {
     Modal.confirm({
@@ -255,24 +297,21 @@ const AssetManager: React.FC = () => {
       okType: 'danger',
       cancelText: '继续',
       onOk: () => {
-        setTasks(prev => prev.map(t =>
-          t.id === taskId
-            ? { ...t, status: 'failed', errorMessage: '用户取消' }
-            : t
-        ))
+        const timerId = progressTimersRef.current.get(taskId)
+        if (timerId) {
+          clearInterval(timerId)
+          progressTimersRef.current.delete(taskId)
+        }
+        updateTask(taskId, { status: 'failed', errorMessage: '用户取消' })
         message.success('任务已取消')
       }
     })
-  }, [])
+  }, [updateTask])
 
   const handleRetryTask = useCallback((taskId: string) => {
-    setTasks(prev => prev.map(t =>
-      t.id === taskId
-        ? { ...t, status: 'pending', progress: 0, errorMessage: undefined }
-        : t
-    ))
+    updateTask(taskId, { status: 'pending', progress: 0, errorMessage: undefined })
     message.success('任务已重新排队')
-  }, [])
+  }, [updateTask])
 
   const handleSaveConfig = async () => {
     try {
@@ -283,13 +322,17 @@ const AssetManager: React.FC = () => {
         })
         if (result.success) {
           setBackendUrlState(values.backendUrl)
-          setBackendUrl(values.backendUrl)
+          setApiBackendUrl(values.backendUrl)
+          taskProgressWs.setBackendUrl(values.backendUrl)
+          taskProgressWs.connect().catch(() => {})
           message.success('配置已保存')
           setConfigModalVisible(false)
         }
       } else {
         setBackendUrlState(values.backendUrl)
-        setBackendUrl(values.backendUrl)
+        setApiBackendUrl(values.backendUrl)
+        taskProgressWs.setBackendUrl(values.backendUrl)
+        taskProgressWs.connect().catch(() => {})
         message.success('配置已保存')
         setConfigModalVisible(false)
       }
@@ -298,13 +341,20 @@ const AssetManager: React.FC = () => {
     }
   }
 
-  const handleRefresh = () => {
+  const handleRefresh = useCallback(() => {
     setLoading(true)
-    setTimeout(() => {
-      setLoading(false)
-      message.success('已刷新')
-    }, 500)
-  }
+    taskApi.getTasks(1, 100)
+      .then((result) => {
+        if (result?.list) {
+          const converted = result.list.map(vo => convertTaskVOToTranscodeTask(vo))
+          setTaskStore(converted)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoading(false)
+      })
+  }, [setTaskStore])
 
   const handleOpenFileDialog = async () => {
     try {
@@ -336,7 +386,7 @@ const AssetManager: React.FC = () => {
     }
   }
 
-  const tabItems = [
+  const tabItems = useMemo(() => [
     {
       key: 'assets',
       label: '素材列表',
@@ -410,6 +460,8 @@ const AssetManager: React.FC = () => {
             onCancel={handleCancelTask}
             onRetry={handleRetryTask}
             loading={loading}
+            onRefresh={handleRefresh}
+            stats={stats}
           />
         </div>
       )
@@ -444,7 +496,20 @@ const AssetManager: React.FC = () => {
         </div>
       )
     }
-  ]
+  ], [
+    assets,
+    tasks,
+    stats,
+    loading,
+    handleFilesSelected,
+    handleDeleteAsset,
+    handleTranscode,
+    handleCancelTask,
+    handleRetryTask,
+    handleRefresh,
+    handleOpenFileDialog,
+    selectedAsset,
+  ])
 
   return (
     <Layout className="asset-manager-layout">

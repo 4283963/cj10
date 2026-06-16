@@ -4,6 +4,7 @@ import com.transcoder.scheduler.entity.NodeStatus;
 import com.transcoder.scheduler.entity.TaskStatus;
 import com.transcoder.scheduler.entity.TranscodeNode;
 import com.transcoder.scheduler.entity.TranscodeTask;
+import com.transcoder.scheduler.websocket.ProgressPushManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,12 +21,15 @@ public class TaskSchedulerService {
     private final TaskService taskService;
     private final NodeService nodeService;
     private final RedisQueueService redisQueueService;
+    private final ProgressPushManager progressPushManager;
 
     public TaskSchedulerService(TaskService taskService, NodeService nodeService,
-                                RedisQueueService redisQueueService) {
+                                RedisQueueService redisQueueService,
+                                ProgressPushManager progressPushManager) {
         this.taskService = taskService;
         this.nodeService = nodeService;
         this.redisQueueService = redisQueueService;
+        this.progressPushManager = progressPushManager;
     }
 
     @Scheduled(fixedRateString = "${transcoder.scheduler.schedule-interval:5000}")
@@ -75,6 +79,12 @@ public class TaskSchedulerService {
                                 error
                         );
                     }
+
+                    statusMap.put("task_id", task.getId());
+                    statusMap.put("fileName", task.getFileName());
+                    statusMap.put("targetFormat", task.getTargetFormat());
+                    statusMap.put("resolution", task.getResolution());
+                    progressPushManager.updateProgress(task.getId(), statusMap);
                 }
             } catch (Exception e) {
                 log.warn("同步任务状态失败: taskId={}", task.getId(), e);
