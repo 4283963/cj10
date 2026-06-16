@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { Layout, Tabs, Button, Space, message, Modal, Form, Input, Select, Empty, Row, Col } from 'antd'
-import { SettingOutlined, UploadOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Layout, Tabs, Button, Space, message, Modal, Form, Input, Select, Empty, Row, Col, Spin, Alert } from 'antd'
+import { SettingOutlined, UploadOutlined, ReloadOutlined, ThunderboltOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import DragUpload from '../../components/DragUpload'
 import AssetCard from '../../components/AssetCard'
 import TaskList from '../../components/TaskList'
 import Waveform from '../../components/Waveform'
-import type { VideoMetadata, TranscodeTask } from '../../../shared/types'
-import { generateId, formatFileSize } from '../../utils/format'
+import SelectableWaveform from '../../components/SelectableWaveform'
+import VideoPreviewPlayer from '../../components/VideoPreviewPlayer'
+import type { VideoMetadata, TranscodeTask, WaveformData, WaveformSelection } from '../../../shared/types'
+import { generateId, formatFileSize, formatDuration } from '../../utils/format'
 import { setBackendUrl as setApiBackendUrl, taskApi, convertTaskVOToTranscodeTask } from '../../services/api'
+import { waveformApi, setWaveformBackendUrl } from '../../services/waveformApi'
 import { taskProgressWs } from '../../services/taskProgressWs'
 import useTaskStore from '../../hooks/useTaskStore'
 import './index.css'
@@ -15,15 +18,54 @@ import './index.css'
 const { Header, Content } = Layout
 const { Option } = Select
 
+const generateMockWaveform = (duration: number, channels: number = 2): WaveformData => {
+  const sampleRate = 10
+  const samplesPerChannel = Math.floor(duration * sampleRate)
+  const waveform: number[][] = []
+  const channelNames: string[] = []
+
+  const stdChannelNames = ['L', 'R', 'C', 'LFE', 'BL', 'BR']
+
+  for (let c = 0; c < channels; c++) {
+    const channelData: number[] = []
+    for (let i = 0; i < samplesPerChannel; i++) {
+      const t = i / samplesPerChannel
+      const envelope = 0.3 + 0.6 * Math.sin(t * Math.PI)
+      const value = (0.3 + 0.4 * Math.sin(t * Math.PI * 8 + c) + 0.2 * Math.random()) * envelope
+      channelData.push(Math.max(0, Math.min(1, value)))
+    }
+    waveform.push(channelData)
+    channelNames.push(stdChannelNames[c] || `CH${c + 1}`)
+  }
+
+  return {
+    duration,
+    sampleRate,
+    channels,
+    channelNames,
+    waveform,
+    totalSamples: samplesPerChannel
+  }
+}
+
 const AssetManager: React.FC = () => {
   const [assets, setAssets] = useState<VideoMetadata[]>([])
   const [loading, setLoading] = useState(false)
   const [configModalVisible, setConfigModalVisible] = useState(false)
   const [transcodeModalVisible, setTranscodeModalVisible] = useState(false)
+  const [waveformModalVisible, setWaveformModalVisible] = useState(false)
   const [selectedAsset, setSelectedAsset] = useState<VideoMetadata | null>(null)
+  const [waveformAsset, setWaveformAsset] = useState<VideoMetadata | null>(null)
   const [backendUrl, setBackendUrlState] = useState('http://localhost:8080')
   const [form] = Form.useForm()
   const [transcodeForm] = Form.useForm()
+
+  const [waveformData, setWaveformData] = useState<WaveformData | null>(null)
+  const [waveformLoading, setWaveformLoading] = useState(false)
+  const [waveformSelection, setWaveformSelection] = useState<WaveformSelection | null>(null)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
 
   const {
     tasks,
@@ -323,6 +365,7 @@ const AssetManager: React.FC = () => {
         if (result.success) {
           setBackendUrlState(values.backendUrl)
           setApiBackendUrl(values.backendUrl)
+          setWaveformBackendUrl(values.backendUrl)
           taskProgressWs.setBackendUrl(values.backendUrl)
           taskProgressWs.connect().catch(() => {})
           message.success('配置已保存')
@@ -331,6 +374,7 @@ const AssetManager: React.FC = () => {
       } else {
         setBackendUrlState(values.backendUrl)
         setApiBackendUrl(values.backendUrl)
+        setWaveformBackendUrl(values.backendUrl)
         taskProgressWs.setBackendUrl(values.backendUrl)
         taskProgressWs.connect().catch(() => {})
         message.success('配置已保存')
@@ -340,6 +384,80 @@ const AssetManager: React.FC = () => {
       console.error('保存配置失败:', error)
     }
   }
+
+  const handleViewWaveform = useCallback(async (asset: VideoMetadata) => {
+    setWaveformAsset(asset)
+    setWaveformModalVisible(true)
+    setWaveformData(null)
+    setWaveformSelection(null)
+    setPreviewUrl(null)
+    setPreviewError(null)
+
+    setWaveformLoading(true)
+    try {
+      if (asset.waveformTaskId) {
+        const data = await waveformApi.getWaveform(asset.waveformTaskId)
+        setWaveformData(data)
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        const mockData = generateMockWaveform(asset.duration || 60, 2)
+        setWaveformData(mockData)
+      }
+    } catch (error) {
+      console.error('加载波形失败:', error)
+      message.error('加载波形失败，使用模拟数据')
+      const mockData = generateMockWaveform(asset.duration || 60, 2)
+      setWaveformData(mockData)
+    } finally {
+      setWaveformLoading(false)
+    }
+  }, [])
+
+  const handlePreviewSlice = useCallback(async () => {
+    if (!waveformSelection || !waveformAsset) return
+
+    const duration = waveformSelection.endTime - waveformSelection.startTime
+    if (duration < 0.1) {
+      message.warning('请选择有效的时间段')
+      return
+    }
+
+    setPreviewLoading(true)
+    setPreviewError(null)
+
+    try {
+      if (waveformAsset.waveformTaskId) {
+        const url = await waveformApi.getSlicePreview(
+          waveformAsset.waveformTaskId,
+          waveformSelection.startTime,
+          duration
+        )
+        setPreviewUrl(url)
+      } else {
+        message.info('演示模式：实际使用时将从后端获取切片视频')
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        setPreviewUrl('')
+        setPreviewError('演示模式：请配置后端服务以获取实际切片视频')
+      }
+    } catch (error) {
+      console.error('获取切片预览失败:', error)
+      setPreviewError('获取切片预览失败，请稍后重试')
+      message.error('获取切片预览失败')
+    } finally {
+      setPreviewLoading(false)
+    }
+  }, [waveformSelection, waveformAsset])
+
+  const handleCloseWaveformModal = useCallback(() => {
+    setWaveformModalVisible(false)
+    setWaveformData(null)
+    setWaveformSelection(null)
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl)
+    }
+    setPreviewUrl(null)
+    setPreviewError(null)
+  }, [previewUrl])
 
   const handleRefresh = useCallback(() => {
     setLoading(true)
@@ -420,6 +538,7 @@ const AssetManager: React.FC = () => {
                     asset={asset}
                     onDelete={handleDeleteAsset}
                     onTranscode={handleTranscode}
+                    onViewWaveform={handleViewWaveform}
                   />
                 </Col>
               ))}
@@ -620,6 +739,100 @@ const AssetManager: React.FC = () => {
             </Select>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={
+          <div className="waveform-modal-title">
+            <span>波形分析 - {waveformAsset?.fileName}</span>
+            {waveformAsset && (
+              <span className="waveform-modal-subtitle">
+                时长: {formatDuration(waveformAsset.duration)}
+              </span>
+            )}
+          </div>
+        }
+        open={waveformModalVisible}
+        onCancel={handleCloseWaveformModal}
+        width={900}
+        footer={null}
+        destroyOnClose
+        className="waveform-modal"
+      >
+        <div className="waveform-modal-content">
+          <Spin spinning={waveformLoading} tip="加载波形数据中...">
+            {waveformData && (
+              <div className="waveform-section">
+                <div className="section-title">
+                  <h4>音频波形</h4>
+                  <span className="section-tip">拖拽选择时间段，支持调整选区边缘</span>
+                </div>
+                <SelectableWaveform
+                  waveformData={waveformData}
+                  height={200}
+                  onSelectionChange={setWaveformSelection}
+                  onSelectionConfirm={setWaveformSelection}
+                />
+              </div>
+            )}
+          </Spin>
+
+          {waveformSelection && (
+            <div className="preview-section">
+              <div className="section-title">
+                <h4>切片预览</h4>
+                <span className="selection-info">
+                  已选择: {formatDuration(waveformSelection.startTime)} - {formatDuration(waveformSelection.endTime)}
+                  <span className="selection-duration">
+                    ({formatDuration(waveformSelection.endTime - waveformSelection.startTime)})
+                  </span>
+                </span>
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  onClick={handlePreviewSlice}
+                  loading={previewLoading}
+                  disabled={!waveformSelection || waveformSelection.endTime - waveformSelection.startTime < 0.1}
+                >
+                  {previewLoading ? '加载中...' : '预览切片'}
+                </Button>
+              </div>
+
+              {previewLoading && (
+                <div className="preview-loading">
+                  <Spin tip="正在生成切片预览..." />
+                </div>
+              )}
+
+              {previewError && !previewLoading && (
+                <Alert
+                  message="预览提示"
+                  description={previewError}
+                  type="info"
+                  showIcon
+                />
+              )}
+
+              {previewUrl && !previewLoading && !previewError && (
+                <VideoPreviewPlayer
+                  src={previewUrl}
+                  autoPlay
+                />
+              )}
+            </div>
+          )}
+
+          {!waveformSelection && !waveformLoading && (
+            <div className="no-selection-hint">
+              <Alert
+                message="操作提示"
+                description="在上方波形图上拖拽鼠标选择时间段，然后点击「预览切片」按钮查看视频片段"
+                type="info"
+                showIcon
+              />
+            </div>
+          )}
+        </div>
       </Modal>
     </Layout>
   )

@@ -1,5 +1,5 @@
 import axios, { AxiosInstance } from 'axios'
-import type { VideoMetadata, TranscodeTask } from '../../shared/types'
+import type { VideoMetadata, TranscodeTask, WaveformData } from '../../shared/types'
 import { DEFAULT_CONFIG } from '../../shared/constants'
 
 let backendUrl = DEFAULT_CONFIG.backendUrl
@@ -167,5 +167,19 @@ export const assetApi = {
   deleteAsset: async (id: string): Promise<void> => {
     const client = createApiClient()
     await client.delete(`/api/assets/${id}`)
+  }
+}
+
+export const waveformApi = {
+  getWaveform: async (taskId: string): Promise<WaveformData> => {
+    const client = createApiClient()
+    const response = await client.get<ApiResult<WaveformData>>(`/api/waveform/${taskId}`)
+    return handleResponse(response)
+  }
+}
+
+export const previewApi = {
+  getPreviewUrl: (taskId: string, start: number, end: number): string => {
+    return `${backendUrl}/api/assets/${taskId}/preview?start=${start}&end=${end}`
   }
 }

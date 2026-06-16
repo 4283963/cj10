@@ -73,6 +73,9 @@ class Config:
     def get_paths_config(self) -> Dict[str, Any]:
         return self._config.get("paths", {})
 
+    def get_preview_server_config(self) -> Dict[str, Any]:
+        return self._config.get("preview_server", {})
+
 
 def get_config(config_path: str = None) -> Config:
     return Config(config_path)

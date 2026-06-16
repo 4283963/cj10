@@ -13,6 +13,7 @@ from utils.redis_client import RedisClient
 from worker.transcoder import Transcoder, TranscodeError
 from worker.node_manager import NodeManager
 from worker.task_consumer import TaskConsumer
+from worker.http_preview_server import PreviewServer
 
 
 def setup_logging(log_level: str = "INFO"):
@@ -32,11 +33,13 @@ class TranscodeWorker:
         self.worker_config = self.config.get_worker_config()
         self.ffmpeg_config = self.config.get_ffmpeg_config()
         self.paths_config = self.config.get_paths_config()
+        self.preview_server_config = self.config.get_preview_server_config()
 
         self.redis_client = None
         self.transcoder = None
         self.node_manager = None
         self.task_consumer = None
+        self.preview_server = None
 
         self._running = False
         self._shutdown_callbacks = []
@@ -81,9 +84,29 @@ class TranscodeWorker:
             self.transcoder,
             self.node_manager,
             self.worker_config,
+            self.ffmpeg_config,
+            self.paths_config,
         )
         self._register_shutdown_callback(self.task_consumer.stop)
         logger.info("Task consumer initialized")
+
+    def _init_preview_server(self):
+        logger = logging.getLogger(__name__)
+        if not self.preview_server_config.get("enabled", True):
+            logger.info("Preview server is disabled in config")
+            return
+
+        logger.info("Initializing preview server...")
+        self.preview_server = PreviewServer(
+            redis_client=self.redis_client,
+            ffmpeg_path=self.ffmpeg_config.get("ffmpeg_path", "/usr/bin/ffmpeg"),
+            ffprobe_path=self.ffmpeg_config.get("ffprobe_path", "/usr/bin/ffprobe"),
+            temp_dir=self.paths_config.get("temp_dir", "/data/tmp"),
+            host=self.preview_server_config.get("host", "0.0.0.0"),
+            port=self.preview_server_config.get("port", 8000),
+        )
+        self._register_shutdown_callback(self.preview_server.stop)
+        logger.info("Preview server initialized")
 
     def start(self):
         logger = logging.getLogger(__name__)
@@ -98,9 +121,12 @@ class TranscodeWorker:
             self._init_transcoder()
             self._init_node_manager()
             self._init_task_consumer()
+            self._init_preview_server()
 
             self.node_manager.start()
             self.task_consumer.start()
+            if self.preview_server:
+                self.preview_server.start()
 
             self._running = True
             logger.info("Transcode worker started successfully")

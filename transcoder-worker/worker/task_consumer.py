@@ -1,3 +1,4 @@
+import os
 import json
 import time
 import threading
@@ -8,6 +9,7 @@ from datetime import datetime
 from utils.redis_client import RedisClient
 from worker.transcoder import Transcoder, TranscodeError
 from worker.node_manager import NodeManager
+from worker.waveform_extractor import extract_waveform_for_task, WaveformExtractError
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +27,7 @@ class TaskConsumer:
     PROCESSING_TASKS_KEY = "transcode:tasks:processing"
     TASK_STATUS_PREFIX = "transcode:task:"
     TASK_RESULT_PREFIX = "transcode:task:result:"
+    TASK_WAVEFORM_SUFFIX = ":waveform"
     TASK_CHANNEL_PREFIX = "transcode:task:channel:"
 
     def __init__(
@@ -33,14 +36,19 @@ class TaskConsumer:
         transcoder: Transcoder,
         node_manager: NodeManager,
         worker_config: Dict,
+        ffmpeg_config: Dict = None,
+        paths_config: Dict = None,
     ):
         self.redis = redis_client
         self.transcoder = transcoder
         self.node_manager = node_manager
         self.worker_config = worker_config
+        self.ffmpeg_config = ffmpeg_config or {}
+        self.paths_config = paths_config or {}
 
         self.task_timeout = worker_config.get("task_timeout", 3600)
         self.concurrency = worker_config.get("concurrency", 2)
+        self.extract_waveform = worker_config.get("extract_waveform", True)
 
         self._running = False
         self._threads = []
@@ -55,6 +63,37 @@ class TaskConsumer:
 
     def _get_task_channel(self, task_id: str) -> str:
         return f"{self.TASK_CHANNEL_PREFIX}{task_id}"
+
+    def _get_task_waveform_key(self, task_id: str) -> str:
+        return f"{self.TASK_STATUS_PREFIX}{task_id}{self.TASK_WAVEFORM_SUFFIX}"
+
+    def _extract_and_save_waveform(self, task_id: str, output_file: str):
+        if not self.extract_waveform:
+            return
+
+        try:
+            logger.info(f"Extracting waveform for task {task_id} from {output_file}")
+
+            ffmpeg_path = self.ffmpeg_config.get("ffmpeg_path", "/usr/bin/ffmpeg")
+            ffprobe_path = self.ffmpeg_config.get("ffprobe_path", "/usr/bin/ffprobe")
+
+            waveform_data = extract_waveform_for_task(
+                video_path=output_file,
+                task_id=task_id,
+                ffmpeg_path=ffmpeg_path,
+                ffprobe_path=ffprobe_path,
+                target_sample_rate=10
+            )
+
+            waveform_key = self._get_task_waveform_key(task_id)
+            self.redis.set_json(waveform_key, waveform_data)
+
+            logger.info(f"Waveform saved for task {task_id}: {waveform_data['channels']} channels, {waveform_data['total_samples']} samples")
+
+        except WaveformExtractError as e:
+            logger.error(f"Waveform extraction failed for task {task_id}: {e}")
+        except Exception as e:
+            logger.exception(f"Unexpected error during waveform extraction for task {task_id}: {e}")
 
     def _update_task_status(self, task_id: str, status: str, extra: Dict = None):
         try:
@@ -172,6 +211,12 @@ class TaskConsumer:
                     "completed_at": datetime.now().isoformat(),
                 })
                 logger.info(f"Task completed: {task_id}")
+
+                output_file = result.get("output_file", "")
+                if output_file and os.path.exists(output_file):
+                    self._extract_and_save_waveform(task_id, output_file)
+                else:
+                    logger.warning(f"Output file not found for waveform extraction: {output_file}")
             else:
                 self._update_task_status(task_id, TaskStatus.FAILED, {
                     "error": result.get("error", "Unknown error"),

@@ -14,6 +14,12 @@ worker:
   task_timeout: 3600
   heartbeat_interval: 5
   log_level: INFO
+  extract_waveform: true
+
+preview_server:
+  enabled: true
+  host: 0.0.0.0
+  port: 8000
 
 ffmpeg:
   ffmpeg_path: /usr/bin/ffmpeg

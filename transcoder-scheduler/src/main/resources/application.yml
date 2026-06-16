@@ -49,3 +49,6 @@ transcoder:
     node-prefix: transcode:node:
     node-heartbeat-ttl: 30
     schedule-interval: 5000
+  preview:
+    connect-timeout: 5000
+    read-timeout: 30000

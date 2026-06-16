@@ -1,6 +1,6 @@
 import React from 'react'
 import { Card, Tag, Button, Space } from 'antd'
-import { PlayCircleOutlined, DeleteOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { PlayCircleOutlined, DeleteOutlined, ThunderboltOutlined, SoundOutlined } from '@ant-design/icons'
 import type { VideoMetadata } from '../../../shared/types'
 import { formatFileSize, formatDuration } from '../../utils/format'
 import './index.css'
@@ -10,9 +10,10 @@ interface AssetCardProps {
   onDelete: (id: string) => void
   onTranscode: (asset: VideoMetadata) => void
   onPreview?: (asset: VideoMetadata) => void
+  onViewWaveform?: (asset: VideoMetadata) => void
 }
 
-const AssetCard: React.FC<AssetCardProps> = ({ asset, onDelete, onTranscode, onPreview }) => {
+const AssetCard: React.FC<AssetCardProps> = ({ asset, onDelete, onTranscode, onPreview, onViewWaveform }) => {
   const resolutionText = asset.width && asset.height ? `${asset.width} x ${asset.height}` : '未知'
   const durationText = formatDuration(asset.duration)
   const sizeText = formatFileSize(asset.fileSize)
@@ -53,6 +54,14 @@ const AssetCard: React.FC<AssetCardProps> = ({ asset, onDelete, onTranscode, onP
           key="preview"
         >
           预览
+        </Button>,
+        <Button
+          type="text"
+          icon={<SoundOutlined />}
+          onClick={() => onViewWaveform?.(asset)}
+          key="waveform"
+        >
+          波形
         </Button>,
         <Button
           type="text"
