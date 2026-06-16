@@ -1,0 +1,18 @@
+.drag-upload-container {
+  width: 100%;
+  padding: 20px 0;
+}
+
+.drag-upload-container.dragging .custom-dragger {
+  border-color: #1890ff !important;
+  background-color: #e6f7ff !important;
+}
+
+.custom-dragger {
+  border-radius: 8px;
+  transition: all 0.3s ease;
+}
+
+.custom-dragger .ant-upload {
+  padding: 40px 20px;
+}

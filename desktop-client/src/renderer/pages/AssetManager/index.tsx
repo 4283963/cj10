@@ -1,0 +1,563 @@
+import React, { useState, useEffect, useCallback } from 'react'
+import { Layout, Tabs, Button, Space, message, Modal, Form, Input, Select, Empty, Row, Col } from 'antd'
+import { SettingOutlined, UploadOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import DragUpload from '../../components/DragUpload'
+import AssetCard from '../../components/AssetCard'
+import TaskList from '../../components/TaskList'
+import Waveform from '../../components/Waveform'
+import type { VideoMetadata, TranscodeTask } from '../../../shared/types'
+import { generateId, formatFileSize } from '../../utils/format'
+import { setBackendUrl } from '../../services/api'
+import './index.css'
+
+const { Header, Content } = Layout
+const { Option } = Select
+
+const AssetManager: React.FC = () => {
+  const [assets, setAssets] = useState<VideoMetadata[]>([])
+  const [tasks, setTasks] = useState<TranscodeTask[]>([])
+  const [loading, setLoading] = useState(false)
+  const [configModalVisible, setConfigModalVisible] = useState(false)
+  const [transcodeModalVisible, setTranscodeModalVisible] = useState(false)
+  const [selectedAsset, setSelectedAsset] = useState<VideoMetadata | null>(null)
+  const [backendUrl, setBackendUrlState] = useState('http://localhost:8080')
+  const [form] = Form.useForm()
+  const [transcodeForm] = Form.useForm()
+
+  useEffect(() => {
+    loadConfig()
+    loadMockData()
+  }, [])
+
+  const loadConfig = async () => {
+    try {
+      if (window.electronAPI) {
+        const result = await window.electronAPI.getAppConfig()
+        if (result.success && result.data) {
+          setBackendUrlState(result.data.backendUrl)
+          setBackendUrl(result.data.backendUrl)
+        }
+      }
+    } catch (error) {
+      console.error('加载配置失败:', error)
+    }
+  }
+
+  const loadMockData = () => {
+    const mockAssets: VideoMetadata[] = [
+      {
+        id: generateId(),
+        fileName: 'sample_4k_demo.mp4',
+        filePath: '/Users/demo/Videos/sample_4k_demo.mp4',
+        duration: 125,
+        width: 3840,
+        height: 2160,
+        bitrate: 45000000,
+        codec: 'H.264',
+        fileSize: 786432000,
+        createdAt: Date.now() - 86400000
+      },
+      {
+        id: generateId(),
+        fileName: 'intro_mov.mov',
+        filePath: '/Users/demo/Videos/intro_mov.mov',
+        duration: 45,
+        width: 1920,
+        height: 1080,
+        bitrate: 12000000,
+        codec: 'ProRes',
+        fileSize: 262144000,
+        createdAt: Date.now() - 172800000
+      },
+      {
+        id: generateId(),
+        fileName: 'b_roll_footage.mkv',
+        filePath: '/Users/demo/Videos/b_roll_footage.mkv',
+        duration: 300,
+        width: 3840,
+        height: 2160,
+        bitrate: 60000000,
+        codec: 'H.265',
+        fileSize: 2621440000,
+        createdAt: Date.now() - 259200000
+      }
+    ]
+
+    const mockTasks: TranscodeTask[] = [
+      {
+        id: generateId(),
+        assetId: mockAssets[0].id,
+        fileName: mockAssets[0].fileName,
+        status: 'completed',
+        progress: 100,
+        targetFormat: 'mp4',
+        targetResolution: '1920x1080',
+        createdAt: Date.now() - 7200000,
+        startedAt: Date.now() - 7000000,
+        completedAt: Date.now() - 6500000
+      },
+      {
+        id: generateId(),
+        assetId: mockAssets[2].id,
+        fileName: mockAssets[2].fileName,
+        status: 'processing',
+        progress: 67,
+        targetFormat: 'mp4',
+        targetResolution: '1920x1080',
+        createdAt: Date.now() - 3600000,
+        startedAt: Date.now() - 2400000
+      },
+      {
+        id: generateId(),
+        assetId: mockAssets[1].id,
+        fileName: mockAssets[1].fileName,
+        status: 'pending',
+        progress: 0,
+        targetFormat: 'webm',
+        targetResolution: '1280x720',
+        createdAt: Date.now() - 1800000
+      },
+      {
+        id: generateId(),
+        assetId: 'mock-failed',
+        fileName: 'failed_video.avi',
+        status: 'failed',
+        progress: 35,
+        targetFormat: 'mp4',
+        errorMessage: '编码格式不支持',
+        createdAt: Date.now() - 86400000
+      }
+    ]
+
+    setAssets(mockAssets)
+    setTasks(mockTasks)
+  }
+
+  const handleFilesSelected = useCallback(async (files: File[]) => {
+    const newAssets: VideoMetadata[] = files.map(file => ({
+      id: generateId(),
+      fileName: file.name,
+      filePath: file.webkitRelativePath || file.name,
+      duration: 0,
+      width: 0,
+      height: 0,
+      bitrate: 0,
+      codec: '检测中...',
+      fileSize: file.size,
+      createdAt: Date.now()
+    }))
+
+    setAssets(prev => [...newAssets, ...prev])
+    message.success(`已添加 ${files.length} 个视频文件`)
+
+    try {
+      if (window.electronAPI) {
+        for (let i = 0; i < newAssets.length; i++) {
+          const file = files[i] as File & { path?: string }
+          if (file.path) {
+            const result = await window.electronAPI.getVideoMetadata(file.path)
+            if (result.success && result.data) {
+              setAssets(prev => prev.map(a =>
+                a.id === newAssets[i].id
+                  ? { ...a, ...result.data!, id: a.id, fileName: a.fileName, filePath: a.filePath, fileSize: a.fileSize, createdAt: a.createdAt }
+                  : a
+              ))
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.error('获取元数据失败:', error)
+    }
+  }, [])
+
+  const handleDeleteAsset = useCallback((id: string) => {
+    Modal.confirm({
+      title: '确认删除',
+      content: '确定要删除这个素材吗？',
+      okText: '删除',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => {
+        setAssets(prev => prev.filter(a => a.id !== id))
+        message.success('已删除素材')
+      }
+    })
+  }, [])
+
+  const handleTranscode = useCallback((asset: VideoMetadata) => {
+    setSelectedAsset(asset)
+    transcodeForm.resetFields()
+    transcodeForm.setFieldsValue({
+      format: 'mp4',
+      resolution: '1920x1080'
+    })
+    setTranscodeModalVisible(true)
+  }, [transcodeForm])
+
+  const handleStartTranscode = async () => {
+    try {
+      const values = await transcodeForm.validateFields()
+
+      if (selectedAsset) {
+        const newTask: TranscodeTask = {
+          id: generateId(),
+          assetId: selectedAsset.id,
+          fileName: selectedAsset.fileName,
+          status: 'pending',
+          progress: 0,
+          targetFormat: values.format,
+          targetResolution: values.resolution,
+          createdAt: Date.now()
+        }
+
+        setTasks(prev => [newTask, ...prev])
+        message.success('转码任务已创建')
+        setTranscodeModalVisible(false)
+
+        setTimeout(() => {
+          setTasks(prev => prev.map(t =>
+            t.id === newTask.id ? { ...t, status: 'processing', startedAt: Date.now() } : t
+          ))
+          simulateProgress(newTask.id)
+        }, 2000)
+      }
+    } catch (error) {
+      console.error('创建转码任务失败:', error)
+    }
+  }
+
+  const simulateProgress = (taskId: string) => {
+    let progress = 0
+    const interval = setInterval(() => {
+      progress += Math.random() * 8
+      if (progress >= 100) {
+        progress = 100
+        clearInterval(interval)
+        setTasks(prev => prev.map(t =>
+          t.id === taskId
+            ? { ...t, status: 'completed', progress: 100, completedAt: Date.now() }
+            : t
+        ))
+      } else {
+        setTasks(prev => prev.map(t =>
+          t.id === taskId ? { ...t, progress } : t
+        ))
+      }
+    }, 800)
+  }
+
+  const handleCancelTask = useCallback((taskId: string) => {
+    Modal.confirm({
+      title: '确认取消',
+      content: '确定要取消这个转码任务吗？',
+      okText: '取消任务',
+      okType: 'danger',
+      cancelText: '继续',
+      onOk: () => {
+        setTasks(prev => prev.map(t =>
+          t.id === taskId
+            ? { ...t, status: 'failed', errorMessage: '用户取消' }
+            : t
+        ))
+        message.success('任务已取消')
+      }
+    })
+  }, [])
+
+  const handleRetryTask = useCallback((taskId: string) => {
+    setTasks(prev => prev.map(t =>
+      t.id === taskId
+        ? { ...t, status: 'pending', progress: 0, errorMessage: undefined }
+        : t
+    ))
+    message.success('任务已重新排队')
+  }, [])
+
+  const handleSaveConfig = async () => {
+    try {
+      const values = await form.validateFields()
+      if (window.electronAPI) {
+        const result = await window.electronAPI.setAppConfig({
+          backendUrl: values.backendUrl
+        })
+        if (result.success) {
+          setBackendUrlState(values.backendUrl)
+          setBackendUrl(values.backendUrl)
+          message.success('配置已保存')
+          setConfigModalVisible(false)
+        }
+      } else {
+        setBackendUrlState(values.backendUrl)
+        setBackendUrl(values.backendUrl)
+        message.success('配置已保存')
+        setConfigModalVisible(false)
+      }
+    } catch (error) {
+      console.error('保存配置失败:', error)
+    }
+  }
+
+  const handleRefresh = () => {
+    setLoading(true)
+    setTimeout(() => {
+      setLoading(false)
+      message.success('已刷新')
+    }, 500)
+  }
+
+  const handleOpenFileDialog = async () => {
+    try {
+      if (window.electronAPI) {
+        const result = await window.electronAPI.openFileDialog()
+        if (result.success && result.data && result.data.length > 0) {
+          const newAssets: VideoMetadata[] = result.data.map((filePath: string) => {
+            const pathParts = filePath.split('/')
+            const fileName = pathParts[pathParts.length - 1]
+            return {
+              id: generateId(),
+              fileName,
+              filePath,
+              duration: 0,
+              width: 0,
+              height: 0,
+              bitrate: 0,
+              codec: '检测中...',
+              fileSize: 0,
+              createdAt: Date.now()
+            }
+          })
+          setAssets(prev => [...newAssets, ...prev])
+          message.success(`已添加 ${result.data.length} 个视频文件`)
+        }
+      }
+    } catch (error) {
+      message.error('打开文件失败')
+    }
+  }
+
+  const tabItems = [
+    {
+      key: 'assets',
+      label: '素材列表',
+      children: (
+        <div className="assets-content">
+          <div className="assets-toolbar">
+            <Space>
+              <Button
+                type="primary"
+                icon={<UploadOutlined />}
+                onClick={handleOpenFileDialog}
+              >
+                选择文件
+              </Button>
+              <Button icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>
+                刷新
+              </Button>
+            </Space>
+            <div className="assets-count">
+              共 {assets.length} 个素材
+            </div>
+          </div>
+
+          <DragUpload onFilesSelected={handleFilesSelected} />
+
+          {assets.length > 0 ? (
+            <Row gutter={[16, 16]} className="assets-grid">
+              {assets.map(asset => (
+                <Col xs={24} sm={12} md={8} lg={6} xl={6} key={asset.id}>
+                  <AssetCard
+                    asset={asset}
+                    onDelete={handleDeleteAsset}
+                    onTranscode={handleTranscode}
+                  />
+                </Col>
+              ))}
+            </Row>
+          ) : (
+            <Empty description="暂无素材，点击上方按钮或拖拽文件添加" />
+          )}
+        </div>
+      )
+    },
+    {
+      key: 'tasks',
+      label: '转码任务',
+      children: (
+        <div className="tasks-content">
+          <div className="tasks-toolbar">
+            <Space>
+              <Button icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>
+                刷新
+              </Button>
+              <Button
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                onClick={() => {
+                  if (assets.length > 0) {
+                    handleTranscode(assets[0])
+                  } else {
+                    message.warning('请先添加素材')
+                  }
+                }}
+              >
+                新建转码任务
+              </Button>
+            </Space>
+          </div>
+          <TaskList
+            tasks={tasks}
+            onCancel={handleCancelTask}
+            onRetry={handleRetryTask}
+            loading={loading}
+          />
+        </div>
+      )
+    },
+    {
+      key: 'waveform',
+      label: '音频波形',
+      children: (
+        <div className="waveform-content">
+          <div className="waveform-description">
+            <h3>音频波形预览</h3>
+            <p>选择一个视频文件来查看其音频波形图</p>
+          </div>
+          {selectedAsset ? (
+            <div className="waveform-demo">
+              <div className="waveform-asset-info">
+                <span>当前文件: {selectedAsset.fileName}</span>
+                <span>文件大小: {formatFileSize(selectedAsset.fileSize)}</span>
+              </div>
+              <Waveform
+                height={150}
+                waveColor="#1890ff"
+                progressColor="#52c41a"
+              />
+              <p className="waveform-tip">
+                提示: 实际使用时，波形图将从视频文件中提取音频数据进行渲染
+              </p>
+            </div>
+          ) : (
+            <Empty description="请先选择一个视频素材" />
+          )}
+        </div>
+      )
+    }
+  ]
+
+  return (
+    <Layout className="asset-manager-layout">
+      <Header className="asset-manager-header">
+        <div className="header-left">
+          <h1 className="app-title">CJ10 Media Manager</h1>
+          <span className="app-subtitle">素材管理与转码调度</span>
+        </div>
+        <div className="header-right">
+          <span className="backend-status">
+            后端: {backendUrl}
+          </span>
+          <Button
+            icon={<SettingOutlined />}
+            onClick={() => {
+              form.setFieldsValue({ backendUrl: backendUrl })
+              setConfigModalVisible(true)
+            }}
+          >
+            设置
+          </Button>
+        </div>
+      </Header>
+
+      <Content className="asset-manager-content">
+        <Tabs
+          defaultActiveKey="assets"
+          items={tabItems}
+          size="large"
+          className="main-tabs"
+        />
+      </Content>
+
+      <Modal
+        title="系统设置"
+        open={configModalVisible}
+        onOk={handleSaveConfig}
+        onCancel={() => setConfigModalVisible(false)}
+        okText="保存"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={{ backendUrl: backendUrl }}
+        >
+          <Form.Item
+            name="backendUrl"
+            label="后端服务地址"
+            rules={[
+              { required: true, message: '请输入后端服务地址' },
+              { type: 'url', message: '请输入有效的URL地址' }
+            ]}
+          >
+            <Input placeholder="http://localhost:8080" />
+          </Form.Item>
+          <p className="form-tip">
+            默认连接到本地 Java 后端调度器，可根据实际情况修改
+          </p>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="新建转码任务"
+        open={transcodeModalVisible}
+        onOk={handleStartTranscode}
+        onCancel={() => setTranscodeModalVisible(false)}
+        okText="开始转码"
+        cancelText="取消"
+        okButtonProps={{ type: 'primary' }}
+        destroyOnClose
+      >
+        {selectedAsset && (
+          <div className="transcode-asset-info">
+            <p><strong>素材文件:</strong> {selectedAsset.fileName}</p>
+            <p><strong>当前分辨率:</strong> {selectedAsset.width} x {selectedAsset.height}</p>
+          </div>
+        )}
+        <Form
+          form={transcodeForm}
+          layout="vertical"
+          className="transcode-form"
+        >
+          <Form.Item
+            name="format"
+            label="目标格式"
+            rules={[{ required: true, message: '请选择目标格式' }]}
+          >
+            <Select placeholder="请选择目标格式">
+              <Option value="mp4">MP4 (H.264)</Option>
+              <Option value="webm">WebM (VP9)</Option>
+              <Option value="mov">MOV (ProRes)</Option>
+              <Option value="mkv">MKV (H.265)</Option>
+            </Select>
+          </Form.Item>
+          <Form.Item
+            name="resolution"
+            label="目标分辨率"
+            rules={[{ required: true, message: '请选择目标分辨率' }]}
+          >
+            <Select placeholder="请选择目标分辨率">
+              <Option value="3840x2160">4K (3840 x 2160)</Option>
+              <Option value="2560x1440">2K (2560 x 1440)</Option>
+              <Option value="1920x1080">1080P (1920 x 1080)</Option>
+              <Option value="1280x720">720P (1280 x 720)</Option>
+              <Option value="854x480">480P (854 x 480)</Option>
+            </Select>
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Layout>
+  )
+}
+
+export default AssetManager
